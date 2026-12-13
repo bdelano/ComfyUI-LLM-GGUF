@@ -313,6 +313,7 @@ class LLMGenerate:
                  top_k, repeat_penalty, seed, unload_after, strip_thinking=True,
                  enable_thinking=False, history="", unique_id=None):
         self._unique_id = unique_id
+        self._usage = None
         turns = _parse_history(history)
         llm = model.get()
 
@@ -343,7 +344,10 @@ class LLMGenerate:
             # Raw output: reasoning (and its markers) kept, just trimmed.
             text = text.strip()
 
-        return {"ui": {"text": [text]}, "result": (text,)}
+        ui = {"text": [text]}
+        if self._usage:
+            ui["usage"] = [self._usage]
+        return {"ui": ui, "result": (text,)}
 
     @staticmethod
     def _messages(system, prompt, use_system_role, history=()):
@@ -392,7 +396,23 @@ class LLMGenerate:
             if messages[0]["role"] == "system" and "system" in str(e).lower():
                 raise _SystemRoleRejected() from e
             raise
+        self._usage = _context_usage(llm, len(parts))
         return "".join(parts).strip()
+
+
+def _context_usage(llm, completion_tokens):
+    """How full the context window is after a generation: llama.cpp's
+    evaluated tokens (the chat-templated prompt plus the reply, reasoning
+    included) out of n_ctx. Reported in the node's UI output as `usage`.
+    None if this llama-cpp-python doesn't expose the counts."""
+    try:
+        used = int(llm.n_tokens)
+        n_ctx = int(llm.n_ctx())
+    except Exception:
+        return None
+    completion = min(int(completion_tokens), used)
+    return {"used_tokens": used, "prompt_tokens": used - completion,
+            "completion_tokens": completion, "n_ctx": n_ctx}
 
 
 def _parse_history(history):

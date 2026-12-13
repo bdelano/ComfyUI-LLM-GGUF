@@ -10,7 +10,7 @@ ComfyUI's queue and VRAM management with image/audio jobs.
 | Node | Purpose |
 |---|---|
 | **Load LLM GGUF** (`LLMGGUFLoader`) | Picks a `.gguf` from `ComfyUI/models/LLM/`; unloads ComfyUI's resident models first to make room. One LLM is cached at a time. |
-| **LLM Generate Text** (`LLMGenerate`) | Chat completion using the GGUF's embedded chat template. Outputs a `STRING`, and (as an output node) puts the text in `/history/<prompt_id>` under `outputs.<node_id>.text`. |
+| **LLM Generate Text** (`LLMGenerate`) | Chat completion using the GGUF's embedded chat template. Outputs a `STRING`, and (as an output node) puts the text in `/history/<prompt_id>` under `outputs.<node_id>.text`, plus `outputs.<node_id>.usage` — `[{used_tokens, prompt_tokens, completion_tokens, n_ctx}]`, how full the context window was after the run (completion counted in streamed chunks, about one per token). |
 
 The old `GemmaGGUFLoader` / `GemmaGenerate` names are still registered as
 deprecated aliases, so workflows saved before the rename still load and run.
