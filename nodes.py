@@ -8,6 +8,7 @@ Interrupt / Clear Queue between tokens.
 """
 
 import gc
+import json
 import logging
 import os
 import re
@@ -291,6 +292,13 @@ class LLMGenerate:
                                                 "tooltip": "Let the model reason before answering (slower, uses "
                                                            "max_tokens). Applies to the node's own Gemma 4 format, "
                                                            "i.e. Gemma 4 GGUFs without an embedded chat template."}),
+                # Earlier chat turns, sent between the system prompt and
+                # `prompt` (the newest user turn): a JSON list of
+                # {"role": "user"|"assistant", "content": "..."}. Empty = a
+                # single-turn generation, as before.
+                "history": ("STRING", {"multiline": True, "default": "",
+                                       "tooltip": "Earlier chat turns as a JSON list of {role: user|assistant, "
+                                                  "content}, placed before the prompt."}),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         }
@@ -303,8 +311,9 @@ class LLMGenerate:
 
     def generate(self, model, system, prompt, max_tokens, temperature, top_p,
                  top_k, repeat_penalty, seed, unload_after, strip_thinking=True,
-                 enable_thinking=False, unique_id=None):
+                 enable_thinking=False, history="", unique_id=None):
         self._unique_id = unique_id
+        turns = _parse_history(history)
         llm = model.get()
 
         params = dict(max_tokens=max_tokens, temperature=temperature, top_p=top_p,
@@ -317,10 +326,10 @@ class LLMGenerate:
         _generation_options["enable_thinking"] = bool(enable_thinking)
         try:
             try:
-                text = self._run(llm, self._messages(system, prompt, True), params)
+                text = self._run(llm, self._messages(system, prompt, True, turns), params)
             except _SystemRoleRejected:
                 # Some chat templates have no system role; fold it into the user turn.
-                text = self._run(llm, self._messages(system, prompt, False), params)
+                text = self._run(llm, self._messages(system, prompt, False, turns), params)
         finally:
             _generation_options["enable_thinking"] = False
             if restore:
@@ -337,14 +346,17 @@ class LLMGenerate:
         return {"ui": {"text": [text]}, "result": (text,)}
 
     @staticmethod
-    def _messages(system, prompt, use_system_role):
+    def _messages(system, prompt, use_system_role, history=()):
         system = (system or "").strip()
+        messages = [dict(m) for m in history] + [{"role": "user", "content": prompt}]
         if not system:
-            return [{"role": "user", "content": prompt}]
+            return messages
         if use_system_role:
-            return [{"role": "system", "content": system},
-                    {"role": "user", "content": prompt}]
-        return [{"role": "user", "content": f"{system}\n\n{prompt}"}]
+            return [{"role": "system", "content": system}] + messages
+        # No system role: fold it into the first user turn.
+        first = next(m for m in messages if m["role"] == "user")
+        first["content"] = f"{system}\n\n{first['content']}"
+        return messages
 
     def _run(self, llm, messages, params):
         pbar = comfy.utils.ProgressBar(params["max_tokens"])
@@ -381,6 +393,27 @@ class LLMGenerate:
                 raise _SystemRoleRejected() from e
             raise
         return "".join(parts).strip()
+
+
+def _parse_history(history):
+    """The `history` input as a list of {role, content} chat turns (user /
+    assistant only, empty content dropped). Blank or invalid → []."""
+    if not history or not str(history).strip():
+        return []
+    try:
+        data = json.loads(history)
+    except ValueError as e:
+        raise ValueError(f"LLMGenerate: history isn't valid JSON ({e}).") from e
+    if not isinstance(data, list):
+        raise ValueError("LLMGenerate: history must be a JSON list of {role, content} turns.")
+    turns = []
+    for m in data:
+        if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+            continue
+        content = m.get("content")
+        if isinstance(content, str) and content.strip():
+            turns.append({"role": m["role"], "content": content})
+    return turns
 
 
 class _SystemRoleRejected(Exception):

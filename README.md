@@ -25,7 +25,12 @@ new nodes when convenient. Old and new nodes use different model types
 - `unload_after` (default on) frees the LLM's VRAM when done; the next run
   reloads it automatically even though ComfyUI caches the loader node.
 - If the chat template has no system role, the system text is folded into the
-  user turn.
+  first user turn.
+- `history` (optional) holds earlier chat turns as a JSON list of
+  `{"role": "user" | "assistant", "content": "..."}`. They go between the
+  system prompt and `prompt` (the newest user turn), so a multi-turn chat
+  reaches the model as real turns in its chat template. Blank means a
+  single-turn generation.
 - The loader's `chat_format` (default `auto`) picks the prompt format.
   `auto` uses the chat template embedded in the GGUF. Many fine-tunes ship
   **without** one; llama-cpp-python would then silently fall back to the
