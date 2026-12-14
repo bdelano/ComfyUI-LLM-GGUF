@@ -371,7 +371,9 @@ class LLMGenerate:
             for chunk in stream:
                 mm.throw_exception_if_processing_interrupted()
                 choice = chunk["choices"][0]
-                if choice.get("finish_reason") == "length":
+                # max_tokens 1 is a deliberate stop (e.g. a client freeing the
+                # model with a 1-token run and unload_after), not a cut-off.
+                if choice.get("finish_reason") == "length" and params["max_tokens"] > 1:
                     log.warning(
                         "Generation hit max_tokens (%s) and was cut off. If the output "
                         "ends in repeated junk, the model probably never emitted a stop "
