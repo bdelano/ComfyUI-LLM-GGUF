@@ -454,6 +454,7 @@ END_OF_TURN = [
     "<|im_end|>",       # ChatML (Qwen, many fine-tunes)
     "<|eot_id|>",       # Llama 3
     "<|end|>",          # Phi
+    "<|eot|>",          # Muse Glimmer
     "<|endoftext|>",
     "<|end_of_text|>",
 ]
@@ -488,6 +489,12 @@ _REASONING_TAGS = [
     (r"<thinking>", r"</thinking>"),
     (r"<reasoning>", r"</reasoning>"),
 ]
+# Muse Glimmer addresses each message to a recipient: reasoning goes "to=self",
+# the answer "to=user". The prompt ends with "<|start|>assistant", so output is
+#   " to=self<|message|>...<|eom|><|start|>assistant to=user<|message|>answer"
+_MUSE_THOUGHT = r"(?:<\|start\|>assistant|^)\s*to=self<\|message\|>"
+_MUSE_THOUGHT_END = r"<\|eom\|>"
+_MUSE_HEADER = re.compile(r"(?:<\|start\|>assistant|^)\s*(?:to=[^\s<]+)?<\|message\|>")
 # Leftover control tokens once special tokens are rendered, e.g. Gemma's
 # <|channel>, <channel|>, <turn|>, ChatML's <|im_end|>, or a stray </s> / <eos>.
 _CONTROL_TOKEN = re.compile(r"<\|[A-Za-z_\"]*\|?>|<[A-Za-z_]+\|>|</?s>|<(?:bos|eos|pad|unk)>")
@@ -499,13 +506,18 @@ def strip_reasoning(text):
     Raises if the model opened a reasoning block and never closed it (usually
     max_tokens ran out mid-thought), since then there is no answer to return.
     """
+    unclosed = RuntimeError(
+        "The model's reasoning block was never closed, so there is no answer "
+        "(max_tokens probably ran out while it was thinking). Increase "
+        "max_tokens, or turn strip_thinking off to see the raw output.")
+    text = re.sub(_MUSE_THOUGHT + r".*?" + _MUSE_THOUGHT_END, "", text, flags=re.DOTALL)
+    if re.search(_MUSE_THOUGHT, text):
+        raise unclosed
+    text = _MUSE_HEADER.sub("", text)
     for open_tag, close_tag in _REASONING_TAGS:
         text = re.sub(open_tag + r".*?" + close_tag, "", text, flags=re.DOTALL)
         if re.search(open_tag, text):
-            raise RuntimeError(
-                "The model's reasoning block was never closed, so there is no answer "
-                "(max_tokens probably ran out while it was thinking). Increase "
-                "max_tokens, or turn strip_thinking off to see the raw output.")
+            raise unclosed
         # Templates like DeepSeek R1's put the opening tag in the prompt, so the
         # output starts mid-thought and contains only the closing tag.
         m = re.search(close_tag, text)

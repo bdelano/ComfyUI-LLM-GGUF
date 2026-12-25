@@ -52,7 +52,7 @@ new nodes when convenient. Old and new nodes use different model types
   `strip_thinking` on, it's removed from the output. GGUFs that have their own
   template keep that template's default behavior.
 - Generation always stops at common end-of-turn markers (`<turn|>`,
-  `<end_of_turn>`, `<|im_end|>`, `<|eot_id|>`, `<|end|>`, `<|endoftext|>`),
+  `<end_of_turn>`, `<|im_end|>`, `<|eot_id|>`, `<|end|>`, `<|eot|>`, `<|endoftext|>`),
   as a safety net (llama.cpp already stops on most of them by name). To make
   these matches possible, special tokens are always rendered into the text.
   Control tokens are then removed when `strip_thinking` is on. Hitting
@@ -61,7 +61,8 @@ new nodes when convenient. Old and new nodes use different model types
   only the answer. It recognizes Gemma 4's thought channel
   (`<|channel>thought … <channel|>`), `<think>…</think>` (Qwen3, DeepSeek R1,
   and fine-tunes, including R1-style output that only has the closing tag),
-  `<thinking>`, and `<reasoning>`. If a model opens a reasoning block and runs
+  `<thinking>`, `<reasoning>`, and Muse Glimmer's messages to itself
+  (`to=self<|message|>…<|eom|>`). If a model opens a reasoning block and runs
   out of `max_tokens` before closing it, the node raises an error instead of
   returning half a thought, so raise `max_tokens`. Gemma 4 marks reasoning only with
   special tokens, which llama-cpp-python normally drops from the text, so the
