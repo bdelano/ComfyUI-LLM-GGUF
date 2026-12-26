@@ -45,12 +45,14 @@ new nodes when convenient. Old and new nodes use different model types
   drops it). Thinking in `gemma4` follows the generate node's
   `enable_thinking` (below). Set `chat_format` explicitly if `auto` guesses wrong.
 - `enable_thinking` (default off) lets the model reason before answering.
-  It applies to the node's own `gemma4` format, used for Gemma 4 GGUFs without
-  an embedded chat template: on adds Gemma 4's `<|think|>` switch, and off
+  With the node's own `gemma4` format, used for Gemma 4 GGUFs without
+  an embedded chat template, on adds Gemma 4's `<|think|>` switch, and off
   ends the prompt with an empty thought channel, exactly as the official
-  template does. Reasoning is slower and counts toward `max_tokens`; with
-  `strip_thinking` on, it's removed from the output. GGUFs that have their own
-  template keep that template's default behavior.
+  template does. GGUFs that have their own template get it as that template's
+  `enable_thinking` variable (Qwen3 and later, among others); a template
+  without the variable (Muse Glimmer) keeps its default behavior. Reasoning is
+  slower and counts toward `max_tokens`; with `strip_thinking` on, it's removed
+  from the output.
 - `min_p` (default 0.05, llama-cpp-python's own default; 0 = off) drops tokens
   less likely than that fraction of the most likely one.
 - `reasoning_effort` (default `default`) is passed to the GGUF's embedded chat
@@ -76,7 +78,9 @@ new nodes when convenient. Old and new nodes use different model types
   node renders them (see above) and then strips them. With `strip_thinking`
   off, you get the raw text, reasoning and markers included. The `llm_gguf.chunk` websocket events
   (`{node, prompt_id, chunk}`, sent only to the client that queued the prompt)
-  always carry the raw text, reasoning included.
+  always carry the raw text, reasoning included. If the chat template opens the
+  reasoning block in the prompt itself (Qwen3.8, DeepSeek R1), the node adds the
+  opening tag back to the output, so the reasoning can be told apart.
 
 ## Install
 

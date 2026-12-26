@@ -7,6 +7,7 @@ text jobs wait behind image jobs instead of fighting them for VRAM) and honors
 Interrupt / Clear Queue between tokens.
 """
 
+import contextlib
 import functools
 import gc
 import json
@@ -267,26 +268,58 @@ class LLMGGUFLoader:
 REASONING_EFFORTS = ["default", "low", "medium", "high", "xhigh"]
 
 
-def _create_chat_completion(llm, reasoning_effort, **params):
-    """llm.create_chat_completion(), with reasoning_effort made available to
-    the GGUF's embedded chat template.
+def _create_chat_completion(llm, enable_thinking, reasoning_effort, **params):
+    """llm.create_chat_completion(), with enable_thinking and reasoning_effort
+    made available to the GGUF's embedded chat template.
 
     create_chat_completion() accepts no template variables, but the template
     handler it calls forwards extra keyword arguments to the template. So the
-    handler is swapped for one with the variable bound, just for the call: the
+    handler is swapped for one with the variables bound, just for the call: the
     prompt is rendered before it returns, even when streaming.
     """
     handlers = getattr(llm, "_chat_handlers", None) or {}
     handler = handlers.get(llm.chat_format)
-    if not reasoning_effort or handler is None:
+    if handler is None:
         return llm.create_chat_completion(**params)
-    # Muse Glimmer 1.0's template calls it reasoning_strength.
-    handlers[llm.chat_format] = functools.partial(
-        handler, reasoning_effort=reasoning_effort, reasoning_strength=reasoning_effort)
+    template_vars = {"enable_thinking": enable_thinking}
+    if reasoning_effort:
+        # Muse Glimmer 1.0's template calls it reasoning_strength.
+        template_vars.update(reasoning_effort=reasoning_effort, reasoning_strength=reasoning_effort)
+    handlers[llm.chat_format] = functools.partial(handler, **template_vars)
     try:
         return llm.create_chat_completion(**params)
     finally:
         handlers[llm.chat_format] = handler
+
+
+# Reasoning tags a chat template may open at the very end of the prompt.
+_PROMPT_REASONING_TAG = re.compile(r"(<(?:think|thinking|reasoning)>)\s*$")
+
+
+@contextlib.contextmanager
+def _capture_prompt(llm):
+    """Collects the text llama-cpp-python tokenizes during the block. The
+    first item is the rendered chat prompt, which it doesn't expose."""
+    texts = []
+    tokenize = llm.tokenize
+
+    def capture(text, *args, **kwargs):
+        texts.append(text)
+        return tokenize(text, *args, **kwargs)
+
+    llm.tokenize = capture
+    try:
+        yield texts
+    finally:
+        del llm.tokenize  # back to the class's method
+
+
+def _opened_reasoning(prompt):
+    """The reasoning tag the prompt leaves open ("" if none). Templates like
+    Qwen3.8's and DeepSeek R1's end with "<think>", so the model's output
+    starts mid-thought without it."""
+    m = _PROMPT_REASONING_TAG.search(prompt[-64:].decode("utf-8", "ignore"))
+    return m.group(1) if m else ""
 
 
 class LLMGenerate:
@@ -316,8 +349,9 @@ class LLMGenerate:
                 # positional widget values.
                 "enable_thinking": ("BOOLEAN", {"default": False,
                                                 "tooltip": "Let the model reason before answering (slower, uses "
-                                                           "max_tokens). Applies to the node's own Gemma 4 format, "
-                                                           "i.e. Gemma 4 GGUFs without an embedded chat template."}),
+                                                           "max_tokens). Works with Gemma 4, and with GGUFs whose "
+                                                           "embedded chat template has the setting (Qwen3 and "
+                                                           "later); others ignore it."}),
                 # Earlier chat turns, sent between the system prompt and
                 # `prompt` (the newest user turn): a JSON list of
                 # {"role": "user"|"assistant", "content": "..."}. Empty = a
@@ -399,11 +433,20 @@ class LLMGenerate:
 
     def _run(self, llm, messages, params):
         pbar = comfy.utils.ProgressBar(params["max_tokens"])
-        node_id = getattr(self, "_unique_id", None)
         parts = []
+        opened = ""
         try:
-            stream = _create_chat_completion(llm, getattr(self, "_reasoning_effort", ""),
-                                             messages=messages, stream=True, **params)
+            with _capture_prompt(llm) as prompts:
+                stream = _create_chat_completion(llm, _generation_options["enable_thinking"],
+                                                 getattr(self, "_reasoning_effort", ""),
+                                                 messages=messages, stream=True, **params)
+            # Put back a reasoning tag the prompt opened, so clients (and
+            # strip_reasoning) can tell the thought from the answer. Not for
+            # a 1-token run (see below): it could never close it.
+            if prompts and params["max_tokens"] > 1:
+                opened = _opened_reasoning(prompts[0])
+            if opened:
+                self._send_chunk(opened)
             for chunk in stream:
                 mm.throw_exception_if_processing_interrupted()
                 choice = chunk["choices"][0]
@@ -419,15 +462,7 @@ class LLMGenerate:
                     continue
                 parts.append(delta)
                 pbar.update(1)
-                if PromptServer is not None:
-                    # Sent only to the client that queued this prompt (like
-                    # ComfyUI's own progress events), tagged with its prompt id.
-                    server = PromptServer.instance
-                    server.send_sync(
-                        "llm_gguf.chunk",
-                        {"node": node_id, "prompt_id": getattr(server, "last_prompt_id", None),
-                         "chunk": delta},
-                        getattr(server, "client_id", None))
+                self._send_chunk(delta)
         except mm.InterruptProcessingException:
             raise
         except Exception as e:
@@ -435,7 +470,19 @@ class LLMGenerate:
                 raise _SystemRoleRejected() from e
             raise
         self._usage = _context_usage(llm, len(parts))
-        return "".join(parts).strip()
+        return (opened + "".join(parts)).strip()
+
+    def _send_chunk(self, text):
+        """Streams text to the client that queued this prompt (like ComfyUI's
+        own progress events), tagged with its prompt id."""
+        if PromptServer is None:
+            return
+        server = PromptServer.instance
+        server.send_sync(
+            "llm_gguf.chunk",
+            {"node": getattr(self, "_unique_id", None),
+             "prompt_id": getattr(server, "last_prompt_id", None), "chunk": text},
+            getattr(server, "client_id", None))
 
 
 def _context_usage(llm, completion_tokens):
