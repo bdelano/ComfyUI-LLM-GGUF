@@ -51,6 +51,13 @@ new nodes when convenient. Old and new nodes use different model types
   template does. Reasoning is slower and counts toward `max_tokens`; with
   `strip_thinking` on, it's removed from the output. GGUFs that have their own
   template keep that template's default behavior.
+- `min_p` (default 0.05, llama-cpp-python's own default; 0 = off) drops tokens
+  less likely than that fraction of the most likely one.
+- `reasoning_effort` (default `default`) is passed to the GGUF's embedded chat
+  template as `reasoning_effort` (and `reasoning_strength`, Muse Glimmer 1.0's
+  name for it): `low`, `medium`, `high`, or `xhigh`. Templates without the
+  setting ignore it; one that has it may reject a level it doesn't know.
+  `default` leaves it to the template (Muse Glimmer 1.5: `xhigh`).
 - Generation always stops at common end-of-turn markers (`<turn|>`,
   `<end_of_turn>`, `<|im_end|>`, `<|eot_id|>`, `<|end|>`, `<|eot|>`, `<|endoftext|>`),
   as a safety net (llama.cpp already stops on most of them by name). To make

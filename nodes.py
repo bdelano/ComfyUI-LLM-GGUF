@@ -7,6 +7,7 @@ text jobs wait behind image jobs instead of fighting them for VRAM) and honors
 Interrupt / Clear Queue between tokens.
 """
 
+import functools
 import gc
 import json
 import logging
@@ -263,6 +264,31 @@ class LLMGGUFLoader:
         return (handle,)
 
 
+REASONING_EFFORTS = ["default", "low", "medium", "high", "xhigh"]
+
+
+def _create_chat_completion(llm, reasoning_effort, **params):
+    """llm.create_chat_completion(), with reasoning_effort made available to
+    the GGUF's embedded chat template.
+
+    create_chat_completion() accepts no template variables, but the template
+    handler it calls forwards extra keyword arguments to the template. So the
+    handler is swapped for one with the variable bound, just for the call: the
+    prompt is rendered before it returns, even when streaming.
+    """
+    handlers = getattr(llm, "_chat_handlers", None) or {}
+    handler = handlers.get(llm.chat_format)
+    if not reasoning_effort or handler is None:
+        return llm.create_chat_completion(**params)
+    # Muse Glimmer 1.0's template calls it reasoning_strength.
+    handlers[llm.chat_format] = functools.partial(
+        handler, reasoning_effort=reasoning_effort, reasoning_strength=reasoning_effort)
+    try:
+        return llm.create_chat_completion(**params)
+    finally:
+        handlers[llm.chat_format] = handler
+
+
 class LLMGenerate:
     @classmethod
     def INPUT_TYPES(cls):
@@ -299,6 +325,13 @@ class LLMGenerate:
                 "history": ("STRING", {"multiline": True, "default": "",
                                        "tooltip": "Earlier chat turns as a JSON list of {role: user|assistant, "
                                                   "content}, placed before the prompt."}),
+                "reasoning_effort": (REASONING_EFFORTS, {"default": "default",
+                                     "tooltip": "How much to reason, for GGUFs whose embedded chat template has "
+                                                "the setting (Muse Glimmer, gpt-oss); others ignore it. default "
+                                                "= the template's own default."}),
+                "min_p": ("FLOAT", {"default": 0.05, "min": 0.0, "max": 1.0, "step": 0.01,
+                                    "tooltip": "Drop tokens less likely than this fraction of the most likely "
+                                               "one. 0 = off; 0.05 is llama-cpp-python's default."}),
             },
             "hidden": {"unique_id": "UNIQUE_ID"},
         }
@@ -311,20 +344,22 @@ class LLMGenerate:
 
     def generate(self, model, system, prompt, max_tokens, temperature, top_p,
                  top_k, repeat_penalty, seed, unload_after, strip_thinking=True,
-                 enable_thinking=False, history="", unique_id=None):
+                 enable_thinking=False, history="", reasoning_effort="default", min_p=0.05,
+                 unique_id=None):
         self._unique_id = unique_id
         self._usage = None
         turns = _parse_history(history)
         llm = model.get()
 
         params = dict(max_tokens=max_tokens, temperature=temperature, top_p=top_p,
-                      top_k=top_k, repeat_penalty=repeat_penalty, seed=seed)
+                      top_k=top_k, min_p=min_p, repeat_penalty=repeat_penalty, seed=seed)
         # Always render special tokens: the END_OF_TURN stop strings below
         # can only match if end-of-turn tokens appear in the text, and the
         # reasoning markers strip_thinking relies on are special tokens too.
         restore = _render_special_tokens(llm)
         params["stop"] = END_OF_TURN
         _generation_options["enable_thinking"] = bool(enable_thinking)
+        self._reasoning_effort = "" if reasoning_effort == "default" else reasoning_effort
         try:
             try:
                 text = self._run(llm, self._messages(system, prompt, True, turns), params)
@@ -367,7 +402,8 @@ class LLMGenerate:
         node_id = getattr(self, "_unique_id", None)
         parts = []
         try:
-            stream = llm.create_chat_completion(messages=messages, stream=True, **params)
+            stream = _create_chat_completion(llm, getattr(self, "_reasoning_effort", ""),
+                                             messages=messages, stream=True, **params)
             for chunk in stream:
                 mm.throw_exception_if_processing_interrupted()
                 choice = chunk["choices"][0]
