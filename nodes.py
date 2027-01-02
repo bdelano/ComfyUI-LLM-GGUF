@@ -51,12 +51,13 @@ class GGUFModel:
     """
 
     def __init__(self, path, name, n_gpu_layers, n_ctx, flash_attn, swa_full, kv_cache_type,
-                 chat_format="auto"):
+                 chat_format="auto", n_batch=512):
         self.path = path
         self.name = name
-        self.key = (path, n_gpu_layers, n_ctx, flash_attn, swa_full, kv_cache_type, chat_format)
+        self.key = (path, n_gpu_layers, n_ctx, flash_attn, swa_full, kv_cache_type, chat_format,
+                    n_batch)
         self.kwargs = dict(n_gpu_layers=n_gpu_layers, n_ctx=n_ctx, flash_attn=flash_attn,
-                           swa_full=swa_full)
+                           swa_full=swa_full, n_batch=n_batch, n_ubatch=n_batch)
         self.kv_cache_type = kv_cache_type
         self.chat_format = chat_format
 
@@ -80,7 +81,7 @@ class GGUFModel:
                 # Weights loaded fine; allocating the KV cache/compute buffers failed.
                 hint = ("The model weights loaded, but the context (KV cache) could not be "
                         "allocated, which is usually out of VRAM. Try a smaller n_ctx, "
-                        "swa_full off, kv_cache_type q8_0 (needs flash_attn), or lower "
+                        "swa_full off, kv_cache_type q8_0 (needs flash_attn), a smaller n_batch, or lower "
                         "n_gpu_layers to keep some layers on the CPU.")
             else:
                 hint = ("If the architecture is unknown (e.g. gemma4), upgrade "
@@ -246,6 +247,9 @@ class LLMGGUFLoader:
                 "chat_format": (list(CHAT_FORMATS), {"default": "auto",
                                 "tooltip": "Prompt format. auto uses the GGUF's embedded chat template, or "
                                            "picks one from the model's architecture if it has none."}),
+                "n_batch": ("INT", {"default": 512, "min": 32, "max": 8192, "step": 32,
+                                    "tooltip": "Prompt tokens processed at once (llama.cpp's -b and -ub). Higher "
+                                               "reads long prompts faster but needs more VRAM."}),
             },
         }
 
@@ -255,12 +259,12 @@ class LLMGGUFLoader:
     CATEGORY = "text/llm"
 
     def load(self, model, n_gpu_layers, n_ctx, flash_attn, swa_full=False, kv_cache_type="f16",
-             chat_format="auto"):
+             chat_format="auto", n_batch=512):
         if kv_cache_type != "f16" and not flash_attn:
             raise ValueError("kv_cache_type q8_0/q4_0 requires flash_attn to be enabled.")
         path = folder_paths.get_full_path_or_raise(LLM_FOLDER, model)
         handle = GGUFModel(path, model, n_gpu_layers, n_ctx, flash_attn, swa_full, kv_cache_type,
-                           chat_format)
+                           chat_format, n_batch)
         handle.get()  # load now so failures surface on the loader node
         return (handle,)
 
