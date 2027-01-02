@@ -47,6 +47,9 @@ new nodes when convenient. Old and new nodes use different model types
 - The loader's `n_batch` (default 512) is how many prompt tokens are processed
   at once (llama.cpp's `-b` and `-ub`, set together). Higher, e.g. 2048, reads
   long prompts faster but needs more VRAM.
+- `GET /llm_gguf/architectures` returns `{file name: architecture}` (e.g.
+  `"gemma4"`) for the GGUFs in `models/LLM`, read from each file's header
+  without loading it, so clients can tell model families apart.
 - `enable_thinking` (default off) lets the model reason before answering.
   With the node's own `gemma4` format, used for Gemma 4 GGUFs without
   an embedded chat template, on adds Gemma 4's `<|think|>` switch, and off

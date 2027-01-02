@@ -7,6 +7,7 @@ text jobs wait behind image jobs instead of fighting them for VRAM) and honors
 Interrupt / Clear Queue between tokens.
 """
 
+import asyncio
 import contextlib
 import functools
 import gc
@@ -18,6 +19,8 @@ import re
 import folder_paths
 import comfy.model_management as mm
 import comfy.utils
+
+from .gguf_header import read_architecture
 
 try:
     from server import PromptServer
@@ -39,6 +42,27 @@ if LLM_FOLDER in folder_paths.folder_names_and_paths:
     folder_paths.folder_names_and_paths[LLM_FOLDER] = (_paths, set(_exts) | GGUF_EXT)
 else:
     folder_paths.folder_names_and_paths[LLM_FOLDER] = ([_default_llm_dir], set(GGUF_EXT))
+
+
+def _architectures():
+    """{file name as the loader lists it: architecture} for every readable GGUF."""
+    found = {}
+    for name in folder_paths.get_filename_list(LLM_FOLDER):
+        path = folder_paths.get_full_path(LLM_FOLDER, name)
+        arch = read_architecture(path) if path else None
+        if arch:
+            found[name] = arch
+    return found
+
+
+if PromptServer is not None and getattr(PromptServer, "instance", None) is not None:
+    from aiohttp import web
+
+    @PromptServer.instance.routes.get("/llm_gguf/architectures")
+    async def _get_architectures(request):
+        # In a thread: reading headers off a slow disk mustn't stall ComfyUI.
+        found = await asyncio.get_running_loop().run_in_executor(None, _architectures)
+        return web.json_response(found)
 
 
 class GGUFModel:
